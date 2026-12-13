@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kalaschnicow</title>
+<meta name="claude:search" content="Kalaschnicow is a side-scrolling arcade shooter about a cow with rapid-fire udders. Standing upright fires forward; on all fours the recoil lifts the cow like a jetpack. The player flies over barns and slurry pits, shoots milking robots and saucers, and eats clover to refill milk. Red sunburst poster look, endless run, keyboard or touch. Similar to Jetpack Joyride or Downwell.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Russo+One&display=swap">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#7d1420;color:#fff;font:17px/1.4 "Russo One",Impact,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;inset:14px 18px auto;display:flex;gap:18px;align-items:center;pointer-events:none;text-shadow:0 2px 0 #4a0a18}
+#score{margin-left:auto;font-size:28px;line-height:1;text-align:right}
+#tank{width:min(230px,36vw);height:24px;border:3px solid #fff;border-radius:6px 14px 14px 6px;background:#4a0a18;overflow:hidden}
+#milk{height:100%;background:#fff;transform-origin:left}
+#tank.low{border-color:#ffd23f}
+#hearts{font-size:24px;letter-spacing:2px}
+#panel{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;padding:clamp(54px,11vh,110px) 16px 16px;text-align:center;text-shadow:0 2px 0 #4a0a18;pointer-events:none}
+#panel[hidden]{display:none}
+h1{margin:0;font-size:clamp(38px,9vw,84px);line-height:1;font-weight:400;text-shadow:0 5px 0 #4a0a18}
+#panel p{margin:12px 0 0;max-width:34em}
+#go{pointer-events:auto;margin-top:18px;min-height:50px;padding:10px 30px;border:0;border-radius:8px;background:#ffd23f;color:#3a0813;font:inherit;font-size:20px;cursor:pointer;box-shadow:0 5px 0 #4a0a18}
+#go:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#pads{position:fixed;inset:auto 14px 16px;display:none;justify-content:space-between;pointer-events:none}
+#pads div{display:flex;gap:10px}
+#pads button{pointer-events:auto;width:70px;height:70px;border:3px solid #fff;border-radius:50%;background:#4a0a18b0;color:#fff;font:inherit;font-size:15px;padding:0;touch-action:none}
+@media(pointer:coarse){#pads{display:flex}.keys{display:none}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Kalaschnicow game"></canvas>
+<div id="hud"><div id="tank" aria-label="Milk"><div id="milk"></div></div><div id="hearts"></div><div id="score"></div></div>
+<div id="panel">
+  <h1 id="title">Kalaschnicow</h1>
+  <p id="msg">On all fours, recoil lifts you. Stand up, and you shoot forward.</p>
+  <p class="keys" id="keys">A D walk &nbsp; W hold to stand &nbsp; Space fire &nbsp; P pause &nbsp; M mute</p>
+  <button id="go">Start mooing</button>
+</div>
+<div id="pads"><div><button data-k="left" aria-label="Walk left">◀</button><button data-k="right" aria-label="Walk right">▶</button></div><div><button data-k="stand">Stand</button><button data-k="fire">Fire</button></div></div>
+<script>
+// ---------- tuning: the feel of the game lives here ----------
+const T = {
+  gravity: 1400, walk: 260, accel: 1900, airAccel: 900,
+  fireRate: 13,        // shots per second
+  recoil: 185,         // speed change per shot, opposite to the udders
+  groundGrip: 0.3,     // share of sideways recoil that gets through with hooves planted
+  maxRise: 480, maxFall: 760, ceiling: -620,
+  turn: 9,             // rad/s between all fours and upright
+  tank: 100, shotCost: 1.9, regen: 16, clover: 40,
+  bullet: 1150, hearts: 3
+};
+
+const $ = id => document.getElementById(id), cv = $('c'), g = cv.getContext('2d');
+const R = (a, b) => a + Math.random() * (b - a), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let W = 960, H = 540, scale = 1, floorY = 430;
+function resize() {
+  const d = Math.min(devicePixelRatio || 1, 2), asp = innerWidth / innerHeight;
+  H = Math.max(540, 640 / asp); W = H * asp;
+  cv.width = innerWidth * d; cv.height = innerHeight * d; scale = cv.width / W;
+  floorY = H - Math.max(100, H * .2);
+}
+addEventListener('resize', resize); resize();
+
+// ---------- sound ----------
+let ac, noise, muted = false;
+function initAudio() {
+  if (ac) { ac.resume(); return; }
+  try {
+    ac = new AudioContext(); noise = ac.createBuffer(1, ac.sampleRate * .3, ac.sampleRate);
+    const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  } catch { ac = null; }
+}
+function burst(freq, len, vol) {
+  if (!ac || muted) return;
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), v = ac.createGain(), t = ac.currentTime;
+  s.buffer = noise; f.type = 'lowpass'; f.frequency.value = freq;
+  v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.001, t + len);
+  s.connect(f).connect(v).connect(ac.destination); s.start(t); s.stop(t + len);
+}
+function tone(type, from, to, len, vol) {
+  if (!ac || muted) return;
+  const o = ac.createOscillator(), f = ac.createBiquadFilter(), v = ac.createGain(), t = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + len);
+  f.type = 'lowpass'; f.frequency.value = 900;
+  v.gain.setValueAtTime(.001, t); v.gain.linearRampToValueAtTime(vol, t + len * .2); v.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(f).connect(v).connect(ac.destination); o.start(t); o.stop(t + len);
+}
+const moo = () => tone('sawtooth', 165, 95, .8, .3);
+
+// ---------- state ----------
+// World: x grows right, y grows down, ground is y = 0. Cow x,y is the middle of its hooves.
+const CW = 29, CH = 60;
+const keys = { left: false, right: false, stand: false, fire: false };
+let mode = 'title', cow, solids, pits, foes, shots, orbs, treats, bits, pops, camX, camY, genX, kills, bonus, shake, time, overAt = 0, seg;
+let best = 0; try { best = +localStorage.getItem('kalaschnicow-best') || 0; } catch {}
+
+function reset() {
+  cow = { x: 0, y: 0, vx: 0, vy: 0, a: 0, f: 1, ground: true, cool: 0, milk: T.tank, hp: T.hearts, safe: 0, inv: 0, step: 0, flash: 0, teat: 0, far: 0 };
+  solids = []; pits = []; foes = []; shots = []; orbs = []; treats = []; bits = []; pops = [];
+  camX = -220; camY = 0; genX = 520; kills = bonus = shake = time = seg = 0;
+}
+const dist = () => Math.max(0, Math.floor(cow.far / 50));
+const total = () => dist() + bonus;
+
+// ---------- level ----------
+function bales(x, cols, rows) { solids.push({ x, y: -rows * 56, w: cols * 72, h: rows * 56, k: 'bale' }); }
+const bot = x => foes.push({ k: 'bot', x, y: 0, r: 30, hp: 5, dir: -1, hit: 0, t: R(0, 9) });
+const ufo = (x, y) => foes.push({ k: 'ufo', x, y, by: y, r: 32, hp: 5, hit: 0, t: R(0, 6), cool: R(1, 2.5) });
+const clover = (x, y = 0) => treats.push({ x, y, k: 'clover' });
+function generate() {
+  const x = genX, lvl = Math.min(1, x / 16000);
+  // The first five pieces teach one idea each, then it goes random.
+  const n = seg < 5 ? seg : 5 + Math.floor(Math.random() * 5); seg++;
+  if (n === 0) { bot(x + 250); clover(x + 420); genX += 560; }
+  else if (n === 1) { bales(x, 1, 2); clover(x + 240); genX += 420; }
+  else if (n === 2) { pits.push({ x, w: 230 }); clover(x + 360); genX += 520; }
+  else if (n === 3) { ufo(x + 260, -190); clover(x + 430); genX += 620; }
+  else if (n === 4) { solids.push({ x, y: -190, w: 270, h: 190, k: 'barn' }); bot(x + 480); clover(x + 130, -190); genX += 640; }
+  else if (n === 5) { const w = R(220, 320 + lvl * 160); pits.push({ x, w }); if (Math.random() < .3 + lvl * .6) ufo(x + w / 2, R(-300, -220)); clover(x + w + 110); genX += w + 300; }
+  else if (n === 6) { const c = 1 + Math.floor(R(0, 3)), r = 1 + Math.floor(R(0, 3)); bales(x, c, r); if (c > 1) clover(x + 36, -r * 56); bot(x + c * 72 + 240); genX += c * 72 + 400; }
+  else if (n === 7) { const m = 1 + Math.floor(R(0, 1.5 + lvl * 2.5)); for (let i = 0; i < m; i++) bot(x + 160 + i * 110); clover(x + 80); genX += 320 + m * 110; }
+  else if (n === 8) { const m = 1 + Math.floor(R(0, 1 + lvl * 2)); for (let i = 0; i < m; i++) ufo(x + 120 + i * 170, R(-330, -130)); clover(x + 260); genX += 380 + m * 170; }
+  else { solids.push({ x, y: -190, w: 270, h: 190, k: 'barn' }); if (Math.random() < .35) treats.push({ x: x + 135, y: -190, k: 'heart' }); else clover(x + 135, -190); if (Math.random() < lvl) ufo(x + 400, -290); genX += 480; }
+}
+const inPit = x => pits.find(p => x > p.x && x < p.x + p.w);
+const solidAt = (x, y) => solids.find(s => x > s.x && x < s.x + s.w && y > s.y && y < s.y + s.h);
+
+// ---------- effects ----------
+function spray(x, y, n, col, sp = 200, up = 0) { for (let i = 0; i < n && bits.length < 350; i++) { const a = R(0, 6.28), v = R(.2, 1) * sp; bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - up, r: R(2, 5), col, life: R(.25, .6) }); } }
+const pop = (x, y, s) => pops.push({ x, y, s, life: 1 });
+const ang = () => ({ x: cow.f * Math.sin(cow.a), y: Math.cos(cow.a) });
+const ease = a => (1 - Math.cos(a * 2)) / 2; // 0 on all fours, 1 upright
+function belly(along) { // a point on the udder in world space; matches drawCow
+  const hx = -30 + 24 * ease(cow.a), lx = 12 + along, ly = 27, s = Math.sin(cow.a), c = Math.cos(cow.a);
+  return { x: cow.x + cow.f * (hx + c * lx + s * ly), y: cow.y - 42 - s * lx + c * ly };
+}
+
+// ---------- rules ----------
+function hurt(dir) {
+  if (cow.inv > 0 || mode !== 'play') return;
+  cow.hp--; cow.inv = 1.5; cow.vx = dir * 330; cow.vy = -260; shake = 14; moo(); spray(cow.x, cow.y - 35, 14, '#fff');
+  if (cow.hp <= 0) gameOver();
+}
+function gameOver() {
+  mode = 'over'; overAt = performance.now(); const s = total(), rec = s > best;
+  if (rec) { best = s; try { localStorage.setItem('kalaschnicow-best', s); } catch {} }
+  $('title').textContent = rec ? 'New herd record' : 'Put out to pasture';
+  $('msg').textContent = `${s} points: ${dist()} m walked, ${kills} machines scrapped. Best: ${best}.`;
+  $('go').textContent = 'Moo again'; $('panel').hidden = false;
+}
+function killFoe(e) {
+  e.dead = true; kills++; const air = !cow.ground, pts = (e.k === 'ufo' ? 40 : 25) * (air ? 2 : 1); bonus += pts;
+  pop(e.x, e.y - 50, air ? `Airborne +${pts}` : `+${pts}`); shake = Math.max(shake, 9); burst(700, .28, .6);
+  spray(e.x, e.y - 25, 18, '#9fd8e6', 360, 80); spray(e.x, e.y - 25, 10, '#ffd23f', 260);
+}
+function step(dt) {
+  time += dt; shake = Math.max(0, shake - dt * 40);
+  let k = keys;
+  if (mode === 'title') { const t = time % 4; k = { right: false, left: false, stand: t > 2, fire: (t > .3 && t < 1.25) || (t > 2.5 && t < 3.6) }; cow.milk = T.tank; }
+  if (mode === 'over') k = {};
+
+  // stance
+  cow.a = clamp(cow.a + (k.stand ? 1 : -1) * T.turn * dt, 0, Math.PI / 2);
+  // walking; upright shuffles slowly
+  const want = ((k.right ? 1 : 0) - (k.left ? 1 : 0)) * T.walk * (cow.a > .8 && cow.ground ? .45 : 1);
+  if (want) cow.f = Math.sign(want);
+  const acc = cow.ground ? T.accel : want ? T.airAccel : 160;
+  cow.vx += clamp(want - cow.vx, -acc * dt, acc * dt);
+  cow.step += Math.abs(cow.vx) * dt * .045;
+
+  // firing: the recoil is the whole game
+  cow.cool -= dt; cow.flash -= dt; cow.inv -= dt;
+  if (k.fire && cow.cool <= 0) {
+    cow.cool = 1 / T.fireRate;
+    if (cow.milk >= T.shotCost) {
+      cow.milk -= T.shotCost; cow.teat = (cow.teat + 1) % 4; cow.flash = .045;
+      const d = ang(), p = belly(cow.teat * 6 - 9), w = R(-.05, .05);
+      shots.push({ x: p.x, y: p.y, vx: (d.x * Math.cos(w) - d.y * Math.sin(w)) * T.bullet + cow.vx * .3, vy: (d.y * Math.cos(w) + d.x * Math.sin(w)) * T.bullet, life: .7 });
+      cow.vx -= d.x * T.recoil * (cow.ground ? T.groundGrip : .55);
+      cow.vy -= d.y * T.recoil;
+      bits.push({ x: p.x, y: p.y, vx: -cow.f * R(60, 160), vy: -R(150, 300), r: 3, col: '#ffd23f', life: .6 });
+      shake = Math.max(shake, 2.5); burst(2100, .09, .35); tone('square', 150, 50, .06, .2);
+    } else burst(5000, .02, .12);
+  }
+  if (cow.ground && !k.fire) cow.milk = Math.min(T.tank, cow.milk + T.regen * dt);
+
+  // movement and collision
+  cow.vy = clamp(cow.vy + T.gravity * dt, -T.maxRise, T.maxFall);
+  if (mode === 'title') cow.vx = 0;
+  cow.x += cow.vx * dt;
+  for (const s of solids) if (cow.x + CW > s.x && cow.x - CW < s.x + s.w && cow.y > s.y + 2 && cow.y - CH < s.y + s.h) { cow.x = cow.x < s.x + s.w / 2 ? s.x - CW : s.x + s.w + CW; cow.vx = 0; }
+  cow.x = Math.max(cow.x, camX + CW + 10);
+  const oldY = cow.y; cow.y += cow.vy * dt; cow.ground = false;
+  if (cow.y < T.ceiling) { cow.y = T.ceiling; cow.vy = Math.max(0, cow.vy); }
+  for (const s of solids) if (cow.x + CW > s.x && cow.x - CW < s.x + s.w && oldY <= s.y + 2 && cow.y >= s.y) { cow.y = s.y; cow.vy = 0; cow.ground = true; }
+  const pit = inPit(cow.x);
+  if (!pit && cow.y >= 0) { cow.y = 0; cow.vy = 0; cow.ground = true; cow.safe = cow.x; }
+  if (pit && cow.y > 70) {
+    spray(cow.x, 20, 26, '#5b6b1f', 320, 200); cow.inv = 0; cow.x = pit.x - 60; cow.y = -30; hurt(0); cow.vx = cow.vy = 0; cow.milk = Math.max(cow.milk, 60);
+    camX = Math.min(camX, cow.x - 220);
+  }
+  cow.far = Math.max(cow.far, cow.x);
+
+  // milk rounds
+  for (const s of shots) {
+    s.life -= dt; s.vy += 300 * dt; s.x += s.vx * dt; s.y += s.vy * dt;
+    if ((s.y >= 0 && !inPit(s.x)) || s.y > 60 || solidAt(s.x, s.y)) { s.life = 0; spray(s.x, Math.min(s.y, 40), 4, '#fff', 150, 80); continue; }
+    for (const e of foes) if (!e.dead && Math.hypot(s.x - e.x, s.y - (e.k === 'bot' ? e.y - 30 : e.y)) < e.r + 4) {
+      s.life = 0; e.hp--; e.hit = .07; spray(s.x, s.y, 4, '#fff', 180); if (e.hp <= 0) killFoe(e); break;
+    }
+  }
+  // machines
+  for (const e of foes) {
+    e.t += dt; e.hit -= dt; if (e.x > camX + W + 80 || e.dead) continue;
+    const dx = cow.x - e.x;
+    if (e.k === 'bot') {
+      e.dir = Math.sign(dx) || 1; const nx = e.x + e.dir * 95 * dt;
+      if (!inPit(nx + e.dir * 28) && !solidAt(nx + e.dir * 30, -10)) e.x = nx;
+    } else {
+      e.y = e.by + Math.sin(e.t * 2) * 22; e.x += clamp(dx, -1, 1) * 28 * dt; e.cool -= dt;
+      if (e.cool < 0 && mode === 'play' && Math.abs(dx) < 620) { e.cool = R(1.9, 3); const ty = cow.y - 35 - e.y, l = Math.hypot(dx, ty) || 1; orbs.push({ x: e.x, y: e.y + 14, vx: dx / l * 230, vy: ty / l * 230, life: 4 }); tone('sine', 900, 300, .2, .12); }
+    }
+    const ey = e.k === 'bot' ? e.y - 30 : e.y;
+    if (Math.abs(dx) < CW + e.r - 8 && Math.abs(cow.y - 32 - ey) < 32 + e.r - 10) hurt(Math.sign(dx) || 1);
+  }
+  for (const o of orbs) { o.life -= dt; o.x += o.vx * dt; o.y += o.vy * dt; if (o.y > 0 || solidAt(o.x, o.y)) o.life = 0; else if (Math.abs(o.x - cow.x) < CW + 6 && Math.abs(o.y - cow.y + 34) < 40) { o.life = 0; hurt(Math.sign(o.vx) || 1); } }
+  for (const t of treats) if (mode === 'play' && Math.abs(t.x - cow.x) < 48 && cow.y > t.y - 50 && cow.y < t.y + 20) {
+    if (t.k === 'heart') { cow.hp = Math.min(T.hearts, cow.hp + 1); pop(t.x, t.y - 60, 'Udder relief'); } else { if (cow.milk > T.tank - 4) continue; cow.milk = Math.min(T.tank, cow.milk + T.clover); pop(t.x, t.y - 60, 'Munch'); }
+    t.dead = true; tone('triangle', 400, 800, .15, .3); spray(t.x, t.y - 12, 8, '#7ed957', 150, 80);
+  }
+  for (const b of bits) { b.life -= dt; b.vy += 700 * dt; b.x += b.vx * dt; b.y += b.vy * dt; }
+  for (const p of pops) { p.life -= dt; p.y -= 40 * dt; }
+  const left = camX - 500, live = a => a.filter(o => o.life > 0);
+  shots = live(shots); orbs = live(orbs); bits = live(bits); pops = live(pops);
+  foes = foes.filter(e => !e.dead && e.x > left); treats = treats.filter(t => !t.dead && t.x > left);
+  solids = solids.filter(s => s.x + s.w > left); pits = pits.filter(p => p.x + p.w > left);
+
+  // camera keeps the cow left of centre; it scrolls back only a little
+  if (mode !== 'title') camX = Math.max(camX, cow.far - W * .75, camX + (cow.x - W * .33 - camX) * Math.min(1, dt * 5));
+  const high = Math.min(0, cow.y - 130 + floorY - 60); camY += (high - camY) * Math.min(1, dt * 7);
+  if (mode !== 'title') while (genX < camX + W + 700) generate();
+}
+
+// ---------- drawing ----------
+const E = (x, y, rx, ry, col, rot = 0) => { g.fillStyle = col; g.beginPath(); g.ellipse(x, y, rx, ry, rot, 0, 7); g.fill(); };
+const B = (x, y, w, h, r, col) => { g.fillStyle = col; g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
+const L = (pts, w, col) => { g.strokeStyle = col; g.lineWidth = w; g.lineCap = g.lineJoin = 'round'; g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.stroke(); };
+
+function sky() {
+  let s = g.createLinearGradient(0, 0, 0, floorY); s.addColorStop(0, '#c81e2c'); s.addColorStop(1, '#ff8a3d'); g.fillStyle = s; g.fillRect(0, 0, W, H);
+  const sx = W * .68, sy = floorY - 130 - camY * .15; g.fillStyle = '#ffd23f30';
+  for (let i = 0; i < 18; i++) { const a = i / 18 * 6.283 + time * (calm ? 0 : .02), q = W + H; g.beginPath(); g.moveTo(sx, sy); g.lineTo(sx + Math.cos(a) * q, sy + Math.sin(a) * q); g.lineTo(sx + Math.cos(a + .17) * q, sy + Math.sin(a + .17) * q); g.fill(); }
+  E(sx, sy, 92, 92, '#ffd23f');
+  [['#d9483a', .12, 130, 60, 260], ['#a82a38', .25, 85, 42, 190], ['#741a30', .45, 42, 26, 130]].forEach(([c, p, h, amp, len]) => {
+    g.fillStyle = c; g.beginPath(); g.moveTo(0, H);
+    for (let x = 0; x <= W + 20; x += 16) { const u = (x + camX * p) / len; g.lineTo(x, floorY - h - camY * p - Math.sin(u) * amp - Math.sin(u * 2.3 + 1) * amp * .4); }
+    g.lineTo(W + 20, H); g.fill();
+  });
+}
+function ground() {
+  const x0 = camX - 40, x1 = camX + W + 40, deep = H;
+  g.fillStyle = '#3a0813'; g.fillRect(x0, 0, x1 - x0, deep); g.fillStyle = '#2f7d3b'; g.fillRect(x0, 0, x1 - x0, 24); g.fillStyle = '#62b548'; g.fillRect(x0, 0, x1 - x0, 8);
+  for (let x = Math.floor(x0 / 34) * 34; x < x1; x += 34) { const h = 5 + Math.abs(Math.sin(x * 12.9)) * 9; g.fillStyle = '#62b548'; g.beginPath(); g.moveTo(x, 2); g.lineTo(x + 4, -h); g.lineTo(x + 8, 2); g.fill(); }
+  for (const p of pits) {
+    g.fillStyle = '#22050c'; g.fillRect(p.x, -16, p.w, 0); g.fillStyle = '#741a30'; g.fillRect(p.x, -15, p.w, 45);
+    g.fillStyle = '#22050c'; g.fillRect(p.x, 0, p.w, deep); g.fillStyle = '#7d8f2a'; g.beginPath(); g.moveTo(p.x, deep);
+    for (let x = 0; x <= p.w; x += 10) g.lineTo(p.x + Math.min(x, p.w), 34 + Math.sin(x * .06 + time * 2) * 4); g.lineTo(p.x + p.w, deep); g.fill();
+    for (let i = 0; i < 3; i++) { const q = (time * .5 + i * .33) % 1; E(p.x + p.w * (.2 + i * .3), 36 - q * 5, 7 * q, 5 * q, '#b4c649'); }
+    for (const x of [p.x - 30, p.x + p.w + 30]) { B(x - 3, -46, 6, 48, 2, '#5a2a1c'); B(x - 18, -62, 36, 26, 4, '#ffd23f'); g.fillStyle = '#3a0813'; g.font = '20px "Russo One",sans-serif'; g.textAlign = 'center'; g.fillText('!', x, -42); }
+  }
+}
+function scenery() {
+  for (const s of solids) if (s.k === 'bale') {
+    for (let y = s.y; y < s.y + s.h; y += 56) for (let x = s.x; x < s.x + s.w; x += 72) { B(x, y, 72, 56, 9, '#c98a1b'); B(x, y, 72, 47, 9, '#f2b632'); for (const q of [20, 48]) { g.fillStyle = '#a5521a'; g.fillRect(x + q, y, 4, 56); } L([[x + 8, y + 16], [x + 15, y + 14]], 2, '#ffe08a'); L([[x + 30, y + 30], [x + 42, y + 27]], 2, '#ffe08a'); L([[x + 56, y + 14], [x + 64, y + 17]], 2, '#ffe08a'); }
+  } else {
+    B(s.x + 10, s.y + 10, s.w - 20, s.h - 10, 0, '#8e1524'); for (let x = s.x + 30; x < s.x + s.w - 20; x += 22) { g.fillStyle = '#741020'; g.fillRect(x, s.y + 12, 3, s.h - 12); }
+    B(s.x, s.y, s.w, 20, 4, '#f4e6e0'); B(s.x, s.y + 14, s.w, 6, 2, '#bfa5a6');
+    const m = s.x + s.w / 2; B(m - 50, -110, 100, 110, 2, '#f4e6e0'); B(m - 43, -103, 86, 103, 0, '#5c0d1a'); L([[m - 41, -100], [m + 41, -3]], 6, '#f4e6e0'); L([[m + 41, -100], [m - 41, -3]], 6, '#f4e6e0');
+  }
+  for (const t of treats) { const y = t.y + Math.sin(time * 3 + t.x) * 2;
+    if (t.k === 'heart') { g.fillStyle = '#fff'; g.font = '34px sans-serif'; g.textAlign = 'center'; g.fillText('♥', t.x, y - 12); }
+    else for (const o of [-13, 0, 13]) { const top = y - 22 - (o ? 0 : 9); L([[t.x + o * .4, t.y], [t.x + o, top]], 3, '#2f7d3b'); for (const a of [.5, 2.6, 4.7]) E(t.x + o + Math.cos(a) * 5, top + Math.sin(a) * 5, 5.5, 5.5, '#8ee05f'); }
+  }
+}
+function drawFoe(e) {
+  const w = e.hit > 0; g.save(); g.translate(e.x, e.y);
+  if (e.k === 'bot') { g.scale(e.dir, 1); E(0, 0, 34, 5, '#22050c55');
+    B(-29, -18, 58, 18, 9, '#22303a'); for (const x of [-18, 0, 18]) E(x, -9, 5, 5, '#8aa0a8');
+    B(-24, -58, 48, 42, 8, w ? '#fff' : '#5fa3b5'); B(-24, -58, 48, 30, 8, w ? '#fff' : '#9fd8e6'); B(-2, -50, 24, 13, 6, '#17242c'); E(12 + Math.sin(e.t * 4) * 4, -43.5, 4, 4, '#ff3b30');
+    const q = Math.sin(e.t * 7) * 4; for (const y of [-34, -24]) { L([[18, y], [30, y + q], [38, y]], 5, '#22303a'); B(36, y - 5, 13, 10, 4, w ? '#fff' : '#dff6fb'); }
+    L([[-14, -58], [-14, -70]], 3, '#22303a'); E(-14, -72, 4, 4, '#ff3b30');
+  } else { g.rotate(Math.sin(e.t * 2) * .08); E(0, -10, 19, 18, w ? '#fff' : '#dff6fb'); E(0, -10, 8, 10, '#62b548'); E(-3, -12, 2.4, 3.6, '#17242c'); E(4, -12, 2.4, 3.6, '#17242c');
+    E(0, 5, 40, 13, w ? '#fff' : '#4b8496'); E(0, 1, 40, 11, w ? '#fff' : '#9fd8e6'); for (let i = -2; i < 3; i++) E(i * 14, 4, 3.5, 3, (Math.floor(e.t * 6) + i + 9) % 3 ? '#4b8496' : '#ffd23f'); }
+  g.restore();
+}
+function drawCow() {
+  if (cow.inv > 0 && mode === 'play' && Math.floor(cow.inv * 14) % 2) return;
+  const a = cow.a, u = ease(a), air = !cow.ground, sw = air ? 0 : Math.sin(cow.step * 4) * Math.min(1, Math.abs(cow.vx) / 90) * 11, blk = '#1d1216', wht = '#fffaf5';
+  const hx = -30 + 24 * u, hy = -42;
+  g.save(); g.translate(cow.x, cow.y); g.scale(cow.f, 1);
+  if (mode === 'over') { g.translate(0, -70); g.scale(1, -1); g.translate(0, -8); }
+  if (cow.ground) E(0, 0, 46, 6, '#22050c55');
+  const leg = (x0, y0, x1, y1, c) => { L([[x0, y0], [x1, y1 - 6]], 12, c); L([[x1, y1 - 5], [x1 + 2, y1 - 4]], 13, blk); };
+  const tuck = air ? -12 : 0; // hind hooves trail in the air
+  leg(hx + 2, hy + 6, hx + 2 + sw + tuck, air ? 2 : 0, '#d8c9c6');
+  g.save(); g.translate(hx, hy); g.rotate(-a);
+  const fx = air ? 12 : 0, fy = 42 + u * -6;
+  leg(52, 6, 52 - sw + fx + u * 2, fy, '#d8c9c6');
+  const tw = Math.sin(time * 6) * 6; L([[-14, -10], [-27, -2 + tw], [-30, 14 + tw]], 4, wht); E(-30, 18 + tw, 5, 7, blk);
+  // udder and its four barrels
+  E(12, 19, 18, 12, '#e8788f'); E(12, 17, 18, 11, '#ffa3b1');
+  for (let i = 0; i < 4; i++) { const x = 3 + i * 6, kick = cow.flash > 0 && i === cow.teat ? -3 : 0; B(x - 2.5, 25 + kick, 5, 9, 2, '#e8788f'); B(x - 2.5, 30 + kick, 5, 4, 1, '#3b3035'); }
+  if (cow.flash > 0) { const x = 3 + cow.teat * 6, s = R(.8, 1.25); g.fillStyle = '#ffd23f'; g.beginPath(); for (let i = 0; i < 10; i++) { const r = (i % 2 ? 7 : 19) * s, q = i / 10 * 6.283 + .3; g.lineTo(x + Math.cos(q) * r * .7, 42 + Math.sin(q) * r); } g.fill(); E(x, 41, 5, 9, '#fff'); }
+  // body
+  g.save(); g.beginPath(); g.moveTo(-18, -8); g.bezierCurveTo(-18, -28, 10, -25, 30, -24); g.bezierCurveTo(58, -27, 72, -18, 70, 0); g.bezierCurveTo(68, 18, 44, 21, 22, 20); g.bezierCurveTo(-8, 21, -19, 12, -18, -8);
+  g.fillStyle = wht; g.fill(); g.clip(); E(2, -16, 17, 14, blk, .3); E(40, -10, 14, 17, blk, -.4); E(20, 12, 10, 7, blk); E(62, 14, 9, 8, blk);
+  g.globalAlpha = .13; E(26, 24, 60, 14, '#5c0d1a'); g.restore();
+  leg(58, 8, 58 + sw + fx + u * 5, fy, wht);
+  // head stays level while the body rears up
+  g.translate(68, -14); g.rotate(a * .92); 
+  L([[-6, 4], [8, -10]], 22, wht); E(0, -22, 12, 5, blk, .5); L([[8, -28], [5, -39], [11, -43]], 5, '#ffe6b0');
+  B(0, -30, 30, 27, 11, wht); E(8, -15, 8, 11, blk, .2); B(19, -19, 23, 19, 8, '#ffa3b1'); E(36, -13, 2, 3, '#a8455a'); E(29, -12, 2, 3, '#a8455a'); L([[27, -5], [37, -5]], 2, '#a8455a');
+  E(18, -19, 5, 6, '#fff'); E(20, -18, 2.6, 3.6, blk); L([[12, -27], [23, -23]], 3.5, blk);
+  B(-1, -33, 31, 7, 3, '#e01b2d'); const fl = Math.sin(time * 14) * 3 - cow.vx * cow.f * .01; L([[-1, -30], [-13, -28 + fl], [-21, -23 - fl]], 4, '#e01b2d');
+  g.restore(); 
+  leg(hx - 5, hy + 6, hx - 5 - sw + tuck, air ? 4 : 0, wht);
+  g.restore();
+}
+function draw() {
+  g.setTransform(scale, 0, 0, scale, 0, 0); const j = calm ? 0 : shake;
+  sky(); g.save(); g.translate(-camX + R(-j, j) * .5, floorY - camY + R(-j, j) * .5);
+  ground(); scenery(); foes.forEach(drawFoe);
+  for (const s of shots) { const l = Math.hypot(s.vx, s.vy); L([[s.x, s.y], [s.x - s.vx / l * 22, s.y - s.vy / l * 22]], 6, '#fff'); }
+  drawCow();
+  for (const o of orbs) { E(o.x, o.y, 11, 11, '#9fd8e6'); E(o.x, o.y, 6, 6, '#fff'); }
+  for (const b of bits) E(b.x, b.y, b.r, b.r, b.col);
+  g.textAlign = 'center'; g.font = '20px "Russo One",sans-serif';
+  for (const p of pops) { g.globalAlpha = Math.min(1, p.life * 2); g.strokeStyle = '#4a0a18'; g.lineWidth = 5; g.strokeText(p.s, p.x, p.y); g.fillStyle = '#fff'; g.fillText(p.s, p.x, p.y); } g.globalAlpha = 1;
+  g.restore();
+  $('milk').style.transform = `scaleX(${cow.milk / T.tank})`; $('tank').className = cow.milk < 25 ? 'low' : '';
+  const h = '♥'.repeat(Math.max(0, cow.hp)) + '♡'.repeat(T.hearts - Math.max(0, cow.hp)); if ($('hearts').textContent !== h) $('hearts').textContent = h;
+  const sc = mode === 'title' ? (best ? 'Best ' + best : '') : String(total()); if ($('score').textContent !== sc) $('score').textContent = sc;
+}
+
+// ---------- input and loop ----------
+function start() { initAudio(); if (mode === 'pause') { mode = 'play'; } else { reset(); mode = 'play'; moo(); } $('panel').hidden = true; $('keys').hidden = true; $('go').blur(); }
+function pause() { if (mode !== 'play') return; mode = 'pause'; $('title').textContent = 'Chewing cud'; $('msg').textContent = 'Paused.'; $('go').textContent = 'Back to the field'; $('keys').hidden = false; $('panel').hidden = false; }
+const release = () => { for (const k in keys) keys[k] = false; };
+const MAP = { KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', KeyW: 'stand', ArrowUp: 'stand', Space: 'fire', KeyJ: 'fire' };
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = MAP[e.code]; if (k) { keys[k] = true; e.preventDefault(); }
+  if (e.repeat) return;
+  if (e.code === 'KeyM') muted = !muted;
+  if (e.code === 'KeyP' || e.code === 'Escape') { if (mode === 'pause') start(); else pause(); return; }
+  // short delay so a held trigger does not skip the result screen
+  if ((e.code === 'Space' || e.code === 'Enter') && mode !== 'play' && performance.now() - overAt > 700) { e.preventDefault(); start(); }
+});
+addEventListener('keyup', e => { const k = MAP[e.code]; if (k) { keys[k] = false; e.preventDefault(); } });
+addEventListener('blur', () => { release(); pause(); });
+addEventListener('contextmenu', e => e.preventDefault());
+$('go').addEventListener('click', start);
+document.querySelectorAll('#pads button').forEach(b => {
+  const k = b.dataset.k; b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); keys[k] = true; });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, () => keys[k] = false);
+});
+let last = 0, acc = 0; const DT = 1 / 120;
+function frame(t) { acc += Math.min(.05, (t - last) / 1000 || 0); last = t; while (acc >= DT) { if (mode !== 'pause') step(DT); acc -= DT; } draw(); requestAnimationFrame(frame); }
+reset(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
