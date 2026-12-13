@@ -1,14 +1,19 @@
 # Kalaschnicow
 
-An endless side-scroller about a cow with rapid-fire udders.
+A cow. Her udders are a Kalashnikov. This is a nonsensical project and it solves no problem whatsoever.
 
 **Play it: https://froks.github.io/kalaschnicow/**
 
-- **On all fours**, the udders point down and the recoil lifts the cow like a jetpack.
-- **Standing upright**, the cow shoots forward and gets pushed back.
-- There is no jump button. Recoil is the only way over bales, barns and slurry pits.
-- Milk is both ammo and fuel. It refills on the ground while not firing, or by eating clover.
+## The science
+
+- **Standing upright**, the udders point forward, so the cow shoots forward.
+- **On all fours**, the udders point down, so the recoil makes the cow fly.
+- Cows can't jump, so there is no jump button. Recoil is the only way over hay bales, barns and slurry pits.
+- Milk is both ammo and jet fuel. It refills on the ground while not firing, or by eating clover.
+- The enemies are rogue milking robots and flying saucers, for obvious reasons.
 - Kills made while airborne count double.
+
+## Controls
 
 | Key | Action |
 |---|---|
@@ -22,6 +27,12 @@ Touch devices get on-screen buttons.
 
 ## Development
 
-Everything is in `index.html`, with no build step: open it in a browser. The values that set the game's feel (recoil, gravity, milk use) are in the `T` object at the top of the script.
+Everything is in `index.html`, with no build step: open it in a browser. To make the cow even less plausible, change the recoil, gravity and milk values in the `T` object at the top of the script.
 
 Pushing to `main` deploys to GitHub Pages.
+
+## FAQ
+
+**Why?** The name came first.
+
+**Is it realistic?** The recoil pushes in the correct direction.
