@@ -49,8 +49,8 @@ const T = {
   groundGrip: 0.3,     // share of sideways recoil that gets through with hooves planted
   maxRise: 480, maxFall: 760, ceiling: -620,
   turn: 9,             // rad/s between all fours and upright
-  tank: 100, shotCost: 1.9, regen: 16, clover: 40,
-  bullet: 1150, hearts: 3
+  tank: 100, shotCost: 1.5, regen: 30, clover: 40, // cheap shots + quick refill: holding fire (mobile flight) shouldn't strand you dry for seconds
+  bullet: 1150, dive: .045, hearts: 3 // dive: how long a shot keeps sinking after it meets a surface, so milk fired near the ground is actually seen
 };
 
 const $ = id => document.getElementById(id), cv = $('c'), g = cv.getContext('2d');
@@ -208,7 +208,10 @@ function step(dt) {
   // milk rounds
   for (const s of shots) {
     s.life -= dt; s.vy += 300 * dt; s.x += s.vx * dt; s.y += s.vy * dt;
-    if ((s.y >= 0 && !inPit(s.x)) || s.y > 60 || solidAt(s.x, s.y)) { s.life = 0; spray(s.x, Math.min(s.y, 40), 4, '#fff', 150, 80); continue; }
+    // shots fired near a surface keep diving for a beat before the surface eats them,
+    // so the first milk of a jetpack burst is seen instead of vanishing between frames
+    const surf = (s.y >= 0 && !inPit(s.x)) || solidAt(s.x, s.y);
+    if ((surf && .7 - s.life > T.dive) || s.y > 60) { s.life = 0; spray(s.x, Math.min(s.y, 40), 4, '#fff', 150, 80); continue; }
     for (const e of foes) if (!e.dead && Math.hypot(s.x - e.x, s.y - (e.k === 'bot' ? e.y - 30 : e.y)) < e.r + 4) {
       s.life = 0; e.hp--; e.hit = .07; spray(s.x, s.y, 4, '#fff', 180); if (e.hp <= 0) killFoe(e); break;
     }
