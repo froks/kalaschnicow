@@ -27,6 +27,8 @@ h1{margin:0;font-size:clamp(38px,9vw,84px);line-height:1;font-weight:400;text-sh
 #pads{position:fixed;inset:auto 14px 16px;display:none;justify-content:space-between;pointer-events:none}
 #pads div{display:flex;gap:10px}
 #pads button{pointer-events:auto;width:70px;height:70px;border:3px solid #fff;border-radius:50%;background:#4a0a18b0;color:#fff;font:inherit;font-size:15px;padding:0;touch-action:none}
+#pads button[data-k="both"]{font-size:13px;line-height:1.3}
+@media(max-width:430px){#pads button{width:58px;height:58px;font-size:12px}#pads div{gap:8px}#pads button[data-k="both"]{font-size:11px;line-height:1.25}}
 @media(pointer:coarse){#pads{display:flex}.keys{display:none}}
 </style>
 </head>
@@ -39,7 +41,7 @@ h1{margin:0;font-size:clamp(38px,9vw,84px);line-height:1;font-weight:400;text-sh
   <p class="keys" id="keys">A D walk &nbsp; W hold to stand &nbsp; Space fire &nbsp; P pause &nbsp; M mute</p>
   <button id="go">Start mooing</button>
 </div>
-<div id="pads"><div><button data-k="left" aria-label="Walk left">◀</button><button data-k="right" aria-label="Walk right">▶</button></div><div><button data-k="stand">Stand</button><button data-k="fire">Fire</button></div></div>
+<div id="pads"><div><button data-k="left" aria-label="Walk left">◀</button><button data-k="right" aria-label="Walk right">▶</button></div><div><button data-k="stand">Stand</button><button data-k="both" aria-label="Stand and fire">Stand<br>+ Fire</button><button data-k="fire">Fire</button></div></div>
 <script>
 // ---------- tuning: the feel of the game lives here ----------
 const T = {
@@ -368,8 +370,9 @@ addEventListener('blur', () => { release(); pause(); });
 addEventListener('contextmenu', e => e.preventDefault());
 $('go').addEventListener('click', start);
 document.querySelectorAll('#pads button').forEach(b => {
-  const k = b.dataset.k; b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); keys[k] = true; });
-  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, () => keys[k] = false);
+  const k = b.dataset.k, both = k === 'both', set = v => { if (both) keys.stand = keys.fire = v; else keys[k] = v; };
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); set(true); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, () => set(false));
 });
 let last = 0, acc = 0; const DT = 1 / 120;
 function frame(t) { acc += Math.min(.05, (t - last) / 1000 || 0); last = t; while (acc >= DT) { if (mode !== 'pause') step(DT); acc -= DT; } draw(); requestAnimationFrame(frame); }
